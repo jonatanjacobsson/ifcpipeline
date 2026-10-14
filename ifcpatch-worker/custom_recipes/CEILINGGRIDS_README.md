@@ -177,11 +177,11 @@ output = execute({
     "arguments": []
 })
 
-# Beams-only output file (blank query = every covering)
+# Beams-only output file, every covering
 output = execute({
     "input": "input.ifc",
     "recipe": "CeilingGridsGlobal",
-    "arguments": ["", "true"]
+    "arguments": ["IfcCovering", "true"]
 })
 
 # Suspended ceilings only - the usual production call
@@ -195,9 +195,17 @@ output = execute({
 output = execute({
     "input": "input.ifc",
     "recipe": "CeilingGridsGlobal",
-    "arguments": ["", "true", "50.0", "25.0", "6.0", "5.0", "", "false"]
+    "arguments": ["IfcCovering", "true", "50.0", "25.0", "6.0", "5.0", "extracted_beams.ifc", "false"]
 })
 ```
+
+**From n8n, never leave an argument blank.** The IfcPatch node drops empty values
+before it sends the request, so every later argument shifts one slot left: `["", "true"]`
+arrives as `["true"]`, and `"true"` is then parsed as the selector (lark
+`UnexpectedEOF ... Expected one of: DOT`). Pass `IfcCovering` for "every covering", and a
+real path for `output_path` (its default is `extracted_beams.ifc`) whenever you also set `require_interior` or
+`interior_z_offset`. Workflows written before `query` became `args[0]` sent `["true"]`
+for a beams-only file; that call is now `["IfcCovering", "true"]`.
 
 ### Output Options
 1. **Standard Output**: Original IFC file with beams in global coordinates
