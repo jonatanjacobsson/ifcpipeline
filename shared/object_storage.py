@@ -1250,7 +1250,7 @@ def upload_and_audit(
 
     `guid_role` is accepted for caller compatibility and ignored. GUID
     indexing lives in CDE (`cde/guid-index-worker`). ifctester / ifcclash
-    still write `tester_results` / `clash_pairs` themselves.
+    still write `tester_guid_results` / `clash_pairs` themselves.
 
     Returns a dict with the S3 URI, sha256, size, version_id, and the audit
     version id (which may be None if the DB is unreachable).

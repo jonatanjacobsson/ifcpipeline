@@ -8,7 +8,7 @@
 -- additional columns beyond role/entity_type, and (b) a clash pair is a
 -- relation between two guids, not a single-guid fact.
 --
--- ifctester writes tester_results with a UNIQUE constraint so retries are
+-- ifctester writes tester_guid_results with a UNIQUE constraint so retries are
 -- idempotent. ifcclash does NOT have a UNIQUE constraint because a single
 -- clash run may legitimately record the same pair under different
 -- clash_sets; the worker dedupes per-run before inserting.
@@ -36,9 +36,13 @@ CREATE INDEX IF NOT EXISTS idx_object_guids_entity_type
     WHERE entity_type IS NOT NULL;
 
 
--- Per-(ids_rule, guid) validation outcome from ifctester. Populated directly
--- by the ifctester worker from its JSON report.
-CREATE TABLE IF NOT EXISTS tester_results (
+-- Per-(ids_rule, guid) validation outcome from ifctester, written by
+-- audit_db.record_tester_results. Its own table: `tester_results` is the per-job
+-- summary from 01-init.sql (ifc_filename, test_results JSONB), which db_client
+-- writes and the dashboard reads. Until 2026-11-30 both used the name
+-- `tester_results`; on every real database the 01-init shape won, so these
+-- per-guid writes failed and this file aborted a fresh init.
+CREATE TABLE IF NOT EXISTS tester_guid_results (
     id BIGSERIAL PRIMARY KEY,
     object_version_id BIGINT NOT NULL REFERENCES object_versions(id) ON DELETE CASCADE,
     ifc_guid TEXT NOT NULL,
@@ -48,27 +52,14 @@ CREATE TABLE IF NOT EXISTS tester_results (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 01-init.sql already creates a different tester_results (ifc_filename, test_results JSONB, ...),
--- so the CREATE TABLE above is a no-op and these columns don't exist. Without this guard the
--- index creation aborts the whole init on a fresh database (found by the 2026-11-30 migration
--- test). Guarded, a fresh DB ends up exactly like production. The shape clash itself (audit_db
--- writes the new shape, production has the old one) is an open decision, see migration findings.
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = current_schema() AND table_name = 'tester_results'
-               AND column_name = 'object_version_id') THEN
-    CREATE UNIQUE INDEX IF NOT EXISTS tester_results_version_guid_rule_uidx
-        ON tester_results (object_version_id, ifc_guid, ids_rule);
-    CREATE INDEX IF NOT EXISTS idx_tester_results_guid
-        ON tester_results (ifc_guid);
-    CREATE INDEX IF NOT EXISTS idx_tester_results_guid_passed
-        ON tester_results (ifc_guid, passed);
-  ELSE
-    RAISE NOTICE 'tester_results has the 01-init shape; skipping new-shape indexes';
-  END IF;
-END
-$$;
+CREATE UNIQUE INDEX IF NOT EXISTS tester_guid_results_version_guid_rule_uidx
+    ON tester_guid_results (object_version_id, ifc_guid, ids_rule);
+
+CREATE INDEX IF NOT EXISTS idx_tester_guid_results_guid
+    ON tester_guid_results (ifc_guid);
+
+CREATE INDEX IF NOT EXISTS idx_tester_guid_results_guid_passed
+    ON tester_guid_results (ifc_guid, passed);
 
 
 -- Per-pair clash record, populated directly by the ifcclash worker.

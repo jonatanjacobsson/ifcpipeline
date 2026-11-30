@@ -3,8 +3,8 @@ Audit-trail database layer for the object-storage variant.
 
 Writes to the `object_versions` + `object_lineage` tables defined in
 `postgres/init/03-audit.sql` and extended by `04-versioning.sql` (MinIO
-VersionId pinning). `05-guid-index.sql` still creates `tester_results` and
-`clash_pairs` (written by ifctester / ifcclash). Per-entity GUID indexing
+VersionId pinning). `05-guid-index.sql` creates `tester_guid_results` and `clash_pairs`
+(written by ifctester / ifcclash; `tester_results` is the 01-init job summary). Per-entity GUID indexing
 lives in CDE, not this stack.
 
 Public entry points:
@@ -279,7 +279,7 @@ def record_tester_results(
     *,
     batch_size: int = 5000,
 ) -> int:
-    """Bulk insert `(ifc_guid, ids_rule, passed, reason)` rows."""
+    """Bulk insert `(ifc_guid, ids_rule, passed, reason)` rows into `tester_guid_results`."""
     conn = db_client.get_connection()
     if not conn:
         return 0
@@ -296,7 +296,7 @@ def record_tester_results(
             execute_values(
                 cursor,
                 """
-                INSERT INTO tester_results
+                INSERT INTO tester_guid_results
                     (object_version_id, ifc_guid, ids_rule, passed, reason)
                 VALUES %s
                 ON CONFLICT (object_version_id, ifc_guid, ids_rule) DO NOTHING;
