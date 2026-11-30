@@ -48,14 +48,27 @@ CREATE TABLE IF NOT EXISTS tester_results (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS tester_results_version_guid_rule_uidx
-    ON tester_results (object_version_id, ifc_guid, ids_rule);
-
-CREATE INDEX IF NOT EXISTS idx_tester_results_guid
-    ON tester_results (ifc_guid);
-
-CREATE INDEX IF NOT EXISTS idx_tester_results_guid_passed
-    ON tester_results (ifc_guid, passed);
+-- 01-init.sql already creates a different tester_results (ifc_filename, test_results JSONB, ...),
+-- so the CREATE TABLE above is a no-op and these columns don't exist. Without this guard the
+-- index creation aborts the whole init on a fresh database (found by the 2026-11-30 migration
+-- test). Guarded, a fresh DB ends up exactly like production. The shape clash itself (audit_db
+-- writes the new shape, production has the old one) is an open decision, see migration findings.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'tester_results'
+               AND column_name = 'object_version_id') THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS tester_results_version_guid_rule_uidx
+        ON tester_results (object_version_id, ifc_guid, ids_rule);
+    CREATE INDEX IF NOT EXISTS idx_tester_results_guid
+        ON tester_results (ifc_guid);
+    CREATE INDEX IF NOT EXISTS idx_tester_results_guid_passed
+        ON tester_results (ifc_guid, passed);
+  ELSE
+    RAISE NOTICE 'tester_results has the 01-init shape; skipping new-shape indexes';
+  END IF;
+END
+$$;
 
 
 -- Per-pair clash record, populated directly by the ifcclash worker.
