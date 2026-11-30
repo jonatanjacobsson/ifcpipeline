@@ -296,7 +296,7 @@ def _run_s3(request: IfcTesterRequest) -> dict:
                     if rows:
                         audit_db.record_tester_results(audit["audit_id"], rows)
                 except Exception as e:
-                    logger.warning("tester_results write failed: %s", e)
+                    logger.warning("tester_guid_results write failed: %s", e)
         finally:
             try:
                 os.remove(out_tmp)
