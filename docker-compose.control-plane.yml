@@ -120,8 +120,7 @@ services:
 
   # --- Object storage (SeaweedFS, S3-compatible) --------------------------
   # Single-process SeaweedFS server (master + volume + filer + S3 gateway).
-  # Replaced MinIO as the sole object store (2026-06). Pilot docs archived at
-  # ../ifcpipeline-minio-pilot-archive/.
+  # Replaced MinIO as the sole object store (2026-06).
   # S3 identities live in seaweedfs/s3.json (gitignored; keep accessKey/secretKey
   # in sync with .env's S3_ACCESS_KEY/S3_SECRET_KEY). Host ports are published by
   # docker-compose.host-lan.yml on the primary host.
