@@ -24,7 +24,6 @@ prod-fixtures/
 
 # --- Regenerable eval & hunt artifacts ------------------------------
 hunt-evidence/
-parity-reports/
 
 reports/
 
@@ -90,7 +89,6 @@ prod-fixtures/
 # Generated workflows, reports, and evidence/logs - not meant for git
 /n8n-workflows/
 /reports/
-/parity-reports/
 /hunt-evidence/
 
 # Large MagiCAD IFC test fixtures - not meant for git

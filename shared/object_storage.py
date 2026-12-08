@@ -1,5 +1,5 @@
 """
-Object storage helper (S3-compatible, e.g. MinIO) for the IfcPipeline PoC.
+Object storage helper (S3-compatible; SeaweedFS in production) for IfcPipeline.
 
 Keeps the public API tiny on purpose:
 - `is_enabled()`            → is USE_OBJECT_STORAGE=true?
@@ -13,7 +13,7 @@ Keeps the public API tiny on purpose:
 - `ensure_bucket()`         → create bucket if missing (idempotent)
 
 Checksum handling is controlled by S3_CHECKSUM_MODE:
-- "native" (default): ask MinIO to compute SHA256 server-side via
+- "native" (default): ask the S3 backend to compute SHA256 server-side via
   `ChecksumAlgorithm=SHA256`, then read it back from the head response.
   We force single-part uploads so the returned checksum is the whole-object
   SHA256 rather than a multipart composite.
@@ -21,7 +21,7 @@ Checksum handling is controlled by S3_CHECKSUM_MODE:
   Kept for backends that don't support S3 additional checksums.
 
 Keys are S3 object keys (e.g. "uploads/model.ifc"). Path-style addressing is
-used so MinIO works out-of-the-box without DNS gymnastics.
+used so SeaweedFS works out-of-the-box without DNS gymnastics.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ _cde_client = None  # optional read-only client for the CDE bucket (cross-stack 
 
 
 def get_client_for_source(source: str = "default"):
-    """Return an S3 client for ``default`` (worker bucket) or ``cde`` (CDE MinIO)."""
+    """Return an S3 client for ``default`` (worker bucket) or ``cde`` (CDE object store)."""
     src = (source or "default").strip().lower()
     if src in ("cde", "cde_minio"):
         global _cde_client
@@ -191,7 +191,7 @@ def _checksum_mode() -> str:
 
 
 def _b64_sha256_to_hex(b64: Optional[str]) -> Optional[str]:
-    """Convert MinIO's base64-encoded SHA256 checksum back to a 64-char hex
+    """Convert the S3 backend's base64-encoded SHA256 checksum back to a 64-char hex
     string. Returns None if the checksum is missing or is a multipart
     composite (contains '-'). We force single-part uploads in `_transfer_config`
     so composites shouldn't occur in practice, but we still guard for them."""
@@ -277,7 +277,7 @@ def upload_from_path(
     """Upload a local file to `key` and return a dict with `s3_uri`,
     `sha256`, `size_bytes`, `version_id`.
 
-    In native checksum mode the sha256 is computed server-side by MinIO;
+    In native checksum mode the sha256 is computed server-side by the S3 backend;
     the old Tuple-returning signature callers relied on is now `result["sha256"]`
     plus `result["size_bytes"]`. For backwards compatibility the result dict
     also contains `s3_uri` as its first string-ish field so ``str(result)`` is
@@ -361,7 +361,7 @@ def download_to_tempfile(
 
 
 def pin_for(request: Any, raw_filename: Optional[str] = None) -> Optional[str]:
-    """Resolve the pinned MinIO VersionId for an input referenced by a
+    """Resolve the pinned S3 VersionId for an input referenced by a
     request model (e.g. one inheriting `shared.classes.VersionPinOptional`),
     or any object with `input_version_id` / `input_version_ids` /
     `input_audit_id` attributes).
@@ -478,7 +478,7 @@ def resolve_upload_filename(original: str) -> tuple[str, str]:
     ``original_basename`` is the human-readable SharePoint / ACC name (may
     contain spaces and Unicode). ``storage_basename`` is the ASCII-safe key
     fragment produced by :func:`safe_upload_basename` and used under
-    ``uploads/`` in MinIO.
+    ``uploads/`` in object storage.
     """
     original_basename = os.path.basename(str(original or "").strip())
     if not original_basename:
@@ -653,7 +653,7 @@ def _get_presign_client():
     presigned URLs are valid for the host callers actually connect to.
 
     The AWS SigV4 signature covers the Host header, so a URL signed against
-    http://minio:9000 and then string-rewritten to https://minio-api.example.com
+    http://seaweedfs:8333 and then string-rewritten to https://minio-api.example.com
     will always fail with SignatureDoesNotMatch. Signing against the public
     endpoint from the start avoids this entirely."""
     global _presign_client
@@ -729,7 +729,7 @@ def presigned_get_url_public(
     The signature is generated with the public endpoint as the host so it is
     valid when followed by a browser or n8n running outside the Docker network.
 
-    When ``response_content_disposition`` is set, it is forwarded to S3/MinIO so
+    When ``response_content_disposition`` is set, it is forwarded to S3 so
     the GET response includes ``Content-Disposition`` (e.g. real ``.ifc`` name
     for browser downloads and fetch() consumers).
     """
@@ -763,7 +763,7 @@ class HashingReader:
 
     Only used when `S3_CHECKSUM_MODE=app`. In the default `native` mode the
     gateway hands the raw request body straight to boto3 and the sha256 is
-    recovered from MinIO's `ChecksumSHA256` response header — no per-byte
+    recovered from the backend's `ChecksumSHA256` response header — no per-byte
     Python work on the request path.
     """
 
@@ -793,7 +793,7 @@ def upload_fileobj_and_hash(
     """Upload a streaming body to `key` and return a dict with `sha256`,
     `size_bytes`, `version_id`.
 
-    In `native` mode MinIO computes the SHA256 on the server; we read it back
+    In `native` mode the S3 backend computes the SHA256 on the server; we read it back
     via `head_object(ChecksumMode=ENABLED)`. In `app` mode we wrap the reader
     with `HashingReader` and compute it Python-side.
     """

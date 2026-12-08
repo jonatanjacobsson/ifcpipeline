@@ -65,7 +65,6 @@ require syncing to the worker VM repo and rebuilding that worker image.
 Research and decommissioned pilot tooling live in sibling directories / fork repos,
 not on `main`:
 
-- **MinIO pilot** — `../ifcpipeline-minio-pilot-archive/` (local)
 - **IfcOpenShell hunt (May 2026)** —
   [`ifcpipeline-ifcopenshell-hunt-archive`](https://github.com/jonatanjacobsson/ifcpipeline-ifcopenshell-hunt-archive)
   (GitHub; clone to `../ifcpipeline-ifcopenshell-hunt-archive/` on dev hosts)

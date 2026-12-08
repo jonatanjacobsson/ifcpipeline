@@ -1,8 +1,7 @@
 # Object-storage port of ifcpipeline — full coverage
 
 > Object storage is **SeaweedFS** (S3-compatible, `seaweedfs:8333`). MinIO was
-> decommissioned 2026-06. The 2026 backend evaluation and pilot runbooks live
-> in `../ifcpipeline-minio-pilot-archive/docs/`.
+> decommissioned 2026-06.
 
 ## Goal
 
