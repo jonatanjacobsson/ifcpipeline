@@ -1237,21 +1237,10 @@ async def upload_file(file_type: str, file: UploadFile = File(...), _: str = Dep
                         ),
                     ) from e
                 raise
-            # Shadow (SeaweedFS pilot): when the dual-write path produced a
-            # second VersionId, stash it in the audit metadata so the parity
-            # monitor + weekly summary can cross-check primary vs shadow
-            # without a schema migration.
             audit_metadata = {
                 "file_type": file_type,
                 "original_filename": filename,
             }
-            shadow_payload = uploaded.get("shadow") if isinstance(uploaded, dict) else None
-            if shadow_payload:
-                audit_metadata["shadow_version_id"] = shadow_payload.get("version_id")
-                audit_metadata["shadow_sha256"] = shadow_payload.get("sha256")
-                audit_metadata["shadow_size_bytes"] = shadow_payload.get("size_bytes")
-                audit_metadata["shadow_bucket"] = shadow_payload.get("bucket")
-                audit_metadata["shadow_object_key"] = shadow_payload.get("object_key")
             audit_id = audit_db.record_upload(
                 bucket=s3.bucket_name(),
                 object_key=key,
@@ -1668,20 +1657,11 @@ async def download_from_url(request: DownloadUrlRequest, _: str = Depends(verify
                             )
                         s3_version_id = uploaded.get("version_id")
 
-                        # Shadow (SeaweedFS pilot) pass-through, same as the
-                        # /upload route above.
                         audit_metadata = {
                             "original_filename": original_filename,
                             "source_url": str(request.url)[:500],  # Truncate for safety
                             "source_etag": source_etag or None,
                         }
-                        shadow_payload = uploaded.get("shadow") if isinstance(uploaded, dict) else None
-                        if shadow_payload:
-                            audit_metadata["shadow_version_id"] = shadow_payload.get("version_id")
-                            audit_metadata["shadow_sha256"] = shadow_payload.get("sha256")
-                            audit_metadata["shadow_size_bytes"] = shadow_payload.get("size_bytes")
-                            audit_metadata["shadow_bucket"] = shadow_payload.get("bucket")
-                            audit_metadata["shadow_object_key"] = shadow_payload.get("object_key")
                         # Record to audit DB
                         audit_id = audit_db.record_upload(
                             bucket=s3.bucket_name(),

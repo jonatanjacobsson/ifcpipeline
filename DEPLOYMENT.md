@@ -342,8 +342,6 @@ worker VM, so if it is missing the queue has zero consumers anywhere.
 | Deploy SSH fails | Run from your terminal; `ssh -o RemoteCommand=none deploy@worker-host` |
 | Worker disk full on build | Use `push-worker-images-to-remote.sh` + `SKIP_BUILD=1` |
 
-SeaweedFS shadow dual-write vars (`S3_SHADOW_*`) are obsolete; leave them empty.
-
 ---
 
 ## Helper scripts
