@@ -584,7 +584,13 @@ services:
       - S3_SECRET_KEY=${S3_SECRET_KEY:-minioadmin}
       - S3_BUCKET=${S3_BUCKET:-ifcpipeline}
       - S3_REGION=${S3_REGION:-us-east-1}
-      - IFCTOPOLOGY_ITERATOR_THREADS=${IFCTOPOLOGY_ITERATOR_THREADS:-4}
+      # geom.iterator threads: element geometry is ~85% of a roomstamp and scales
+      # with cores (M1 Complete_model 2026-12-09: 515 s at 2 CPU/4 threads ->
+      # 240 s at 8/8). Keep equal to the cpus limit below.
+      - IFCTOPOLOGY_ITERATOR_THREADS=${IFCTOPOLOGY_ITERATOR_THREADS:-8}
+      # Products per geom.iterator run; bounds the iterator's kernel caches
+      # (M1: 7.6 GiB peak unchunked -> ~4 GiB). 0 = one run over all products.
+      - IFCTOPOLOGY_ITERATOR_CHUNK=${IFCTOPOLOGY_ITERATOR_CHUNK:-1000}
       - IFCTOPOLOGY_CELL_MODE=${IFCTOPOLOGY_CELL_MODE:-prism}
       - IFCTOPOLOGY_DISTANCE_MODE=${IFCTOPOLOGY_DISTANCE_MODE:-bbox}
       - IFCTOPOLOGY_MAX_PROXIMATE_SPACES=${IFCTOPOLOGY_MAX_PROXIMATE_SPACES:-32}
@@ -619,7 +625,9 @@ services:
       replicas: 1
       resources:
         limits:
-          cpus: '2.0'
+          # 24-core host; 2.0 left the roomstamp geometry pass CPU-starved (see
+          # IFCTOPOLOGY_ITERATOR_THREADS above).
+          cpus: '${TOPOLOGICPY_CPUS:-8.0}'
           memory: 6G
 
 # No cross-stack networks. CDE's object store is reached via the host gateway +
