@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from multiprocessing import get_context
 from queue import Empty
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import ifcopenshell
@@ -781,22 +781,22 @@ def _dedupe_sample_points(points: List[Point], max_points: int, min_sep: float =
     return kept
 
 
-def _build_element_sample_points(
-    product: Any,
-    bbox: Optional[BBox],
-    sample_strategy: TopologySampleStrategy,
-    scale_factor: float,
-    verts: Optional[List[float]],
-    faces: Optional[List[int]],
+def _mesh_sample_points(
+    verts: Optional[Sequence[float]],
+    faces: Optional[Sequence[int]],
     max_samples: int,
 ) -> List[Point]:
-    """Multi-point footprint samples: primary point + mesh verts + face centroids."""
-    points: List[Point] = []
-    primary = _sample_point(product, bbox, sample_strategy, scale_factor) if bbox else _placement_point(product, scale_factor)
-    if primary is not None:
-        points.append(primary)
+    """Strided mesh verts + face centroids used as footprint samples.
 
-    if verts and len(verts) >= 9:
+    Kept separate so the geometry iterator can reduce each mesh to these few
+    points as it streams, instead of holding every element's full triangle mesh
+    in Python lists for the whole job (that is what OOM-killed large MEP models).
+    """
+    points: List[Point] = []
+    if not verts or not faces:
+        return points
+
+    if len(verts) >= 9:
         vertex_count = len(verts) // 3
         vert_budget = max(1, max_samples // 2)
         step = max(1, vertex_count // vert_budget)
@@ -804,7 +804,7 @@ def _build_element_sample_points(
             base = vi * 3
             points.append((float(verts[base]), float(verts[base + 1]), float(verts[base + 2])))
 
-    if faces and verts and len(faces) >= 3:
+    if len(faces) >= 3:
         face_count = len(faces) // 3
         face_budget = max(1, max_samples // 4)
         step = max(1, face_count // face_budget)
@@ -818,27 +818,109 @@ def _build_element_sample_points(
             cz = (verts[i0 * 3 + 2] + verts[i1 * 3 + 2] + verts[i2 * 3 + 2]) / 3.0
             points.append((float(cx), float(cy), float(cz)))
 
+    return points
+
+
+def _build_element_sample_points(
+    product: Any,
+    bbox: Optional[BBox],
+    sample_strategy: TopologySampleStrategy,
+    scale_factor: float,
+    verts: Optional[Sequence[float]],
+    faces: Optional[Sequence[int]],
+    max_samples: int,
+    mesh_points: Optional[List[Point]] = None,
+) -> List[Point]:
+    """Multi-point footprint samples: primary point + mesh verts + face centroids.
+
+    ``mesh_points`` (from ``_mesh_sample_points``) may be passed instead of the
+    raw ``verts``/``faces``; the result is the same.
+    """
+    points: List[Point] = []
+    primary = _sample_point(product, bbox, sample_strategy, scale_factor) if bbox else _placement_point(product, scale_factor)
+    if primary is not None:
+        points.append(primary)
+
+    if mesh_points is None:
+        mesh_points = _mesh_sample_points(verts, faces, max_samples)
+    points.extend(mesh_points)
+
     if not points and bbox is not None:
         points.append(_bbox_sample_point(bbox))
 
     return _dedupe_sample_points(points, max_samples)
 
 
+def _iterator_chunk_size() -> int:
+    """Products per geom.iterator run (IFCTOPOLOGY_ITERATOR_CHUNK, default 1000; 0 = one run)."""
+    try:
+        value = int(os.environ.get("IFCTOPOLOGY_ITERATOR_CHUNK", "1000"))
+    except ValueError:
+        value = 1000
+    return value if value > 0 else 0
+
+
+def _release_native_memory() -> None:
+    """Hand freed heap back to the OS between iterator chunks (glibc only)."""
+    import gc
+
+    gc.collect()
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
 def _geometry_from_iterator(
     model: Any,
     products: List[Any],
     settings: Any,
-) -> Tuple[Dict[int, BBox], Dict[int, Tuple[List[float], List[int]]]]:
-    """Compute bboxes and triangle meshes for products using geom.iterator."""
+    mesh_sample_budget: Optional[int] = None,
+) -> Tuple[Dict[int, BBox], Dict[int, Any]]:
+    """Compute bboxes and triangle meshes for products using geom.iterator.
+
+    With ``mesh_sample_budget`` set, each mesh is reduced to its footprint
+    sample points (``_mesh_sample_points``) as it streams and the second dict
+    maps id -> List[Point] instead of id -> (verts, faces).
+
+    Products are tessellated in chunks (``IFCTOPOLOGY_ITERATOR_CHUNK``). One
+    iterator over a whole large model holds its OCCT/kernel caches until it is
+    done: on the 512 MB Nobel M1 model that is ~5 GiB on top of the parsed file
+    (peak 7.6 GiB, OOM-killed at the 6G worker limit). Chunks of 1000 bring the
+    peak to ~3.5 GiB with identical results and no slowdown. Models with fewer
+    products than one chunk run exactly as before.
+    """
     if not products:
         return {}, {}
 
     bboxes: Dict[int, BBox] = {}
-    meshes: Dict[int, Tuple[List[float], List[int]]] = {}
+    meshes: Dict[int, Any] = {}
     num_threads = int(os.environ.get("IFCTOPOLOGY_ITERATOR_THREADS", "0"))
     if num_threads <= 0:
         num_threads = os.cpu_count() or 4
 
+    chunk_size = _iterator_chunk_size() or len(products)
+    for chunk_start in range(0, len(products), chunk_size):
+        chunk = products[chunk_start : chunk_start + chunk_size]
+        _iterate_geometry_chunk(model, chunk, settings, num_threads, mesh_sample_budget, bboxes, meshes)
+        if len(products) > chunk_size:
+            _release_native_memory()
+
+    return bboxes, meshes
+
+
+def _iterate_geometry_chunk(
+    model: Any,
+    products: List[Any],
+    settings: Any,
+    num_threads: int,
+    mesh_sample_budget: Optional[int],
+    bboxes: Dict[int, BBox],
+    meshes: Dict[int, Any],
+) -> None:
+    iterator = None
     try:
         iterator = ifcopenshell.geom.iterator(settings, model, num_threads, include=products)
         if iterator.initialize():
@@ -846,15 +928,21 @@ def _geometry_from_iterator(
                 shape = iterator.get()
                 if shape:
                     try:
-                        verts = list(shape.geometry.verts)
-                        faces = list(shape.geometry.faces)
+                        geometry = shape.geometry
+                        verts = geometry.verts
+                        faces = geometry.faces
                         if len(verts) >= 3:
                             xs = verts[0::3]
                             ys = verts[1::3]
                             zs = verts[2::3]
                             bboxes[shape.id] = BBox(min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+                            del xs, ys, zs
                             if faces:
-                                meshes[shape.id] = (verts, faces)
+                                if mesh_sample_budget is not None:
+                                    meshes[shape.id] = _mesh_sample_points(verts, faces, mesh_sample_budget)
+                                else:
+                                    meshes[shape.id] = (list(verts), list(faces))
+                        del verts, faces, geometry
                     except Exception as e:
                         logger.debug("Error parsing geometry for product id %s: %s", shape.id, e)
                 if not iterator.next():
@@ -862,11 +950,13 @@ def _geometry_from_iterator(
     except Exception as exc:
         logger.warning("Multithreaded geometry iterator failed, falling back to sequential: %s", exc)
         for product in products:
+            if product.id() in bboxes:
+                continue
             bbox = _bbox_from_shape(model, product, settings)
             if bbox:
                 bboxes[product.id()] = bbox
-
-    return bboxes, meshes
+    finally:
+        del iterator
 
 
 def _bboxes_from_iterator(
@@ -906,16 +996,20 @@ def _collect_elements(
     # models where geom.iterator can SIGSEGV; placement-only is coarser but stable.
     products_needing_bbox = list(all_products)
     if use_geometry_iterator:
-        bboxes, meshes = _geometry_from_iterator(model, products_needing_bbox, settings)
+        # Reduce meshes to sample points while streaming: element verts/faces are
+        # never read after sampling, and holding them all OOM-killed the 6G worker
+        # on large MEP models (Nobel M1/P1 Complete_model, 2026-12-08).
+        bboxes, mesh_points = _geometry_from_iterator(
+            model, products_needing_bbox, settings, mesh_sample_budget=overlap_samples
+        )
     else:
-        bboxes, meshes = {}, {}
+        bboxes, mesh_points = {}, {}
+    del products_needing_bbox
 
     for product in all_products:
         pid = product.id()
-        bbox = bboxes.get(pid)
-        mesh = meshes.get(pid)
-        verts = mesh[0] if mesh else None
-        faces = mesh[1] if mesh else None
+        bbox = bboxes.pop(pid, None)
+        points_from_mesh = mesh_points.pop(pid, None)
         if bbox is None:
             point = _placement_point(product, scale_factor)
             if point is None:
@@ -932,9 +1026,10 @@ def _collect_elements(
                 bbox,
                 sample_strategy,
                 scale_factor,
-                verts,
-                faces,
+                None,
+                None,
                 overlap_samples,
+                mesh_points=points_from_mesh or [],
             )
             if not sample_points:
                 sample_points = [point]
@@ -949,8 +1044,6 @@ def _collect_elements(
                 sample_point=point,
                 bbox=bbox,
                 sample_points=sample_points,
-                verts=verts,
-                faces=faces,
             )
         )
 
