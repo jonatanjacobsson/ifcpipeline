@@ -77,6 +77,7 @@ from ingest_scripts import Element, Ingester as _Base, Relationship, safe_by_typ
 # "reuse the storey-assignment helper") rather than reinventing them.
 from ingest_scripts import EgressCirculation as _egress
 from ingest_scripts import ifc_thin_spaces
+from ingest_scripts._chunked_geometry import iter_shapes
 # Reuse the multi-threaded geometry-iterator AABB path (27min -> 37s on SBUF).
 from ingest_scripts.FederatedRelationships import (
     _settings as _iterator_settings,
@@ -1241,18 +1242,13 @@ class Ingester(_Base):
         aabbs: Dict[str, Tuple[float, ...]] = {}
         settings = _iterator_settings()
         for ifc_path, ifc in models:
-            try:
-                it = ifcopenshell.geom.iterator(settings, ifc, self.num_threads)
-                if not it.initialize():
-                    continue
-            except Exception:
-                self.log.warning(
-                    "takt: geometry iterator unavailable for %s", ifc_path.name,
-                    exc_info=True,
-                )
-                continue
-            while True:
-                shape = it.get()
+            products = [
+                p for p in safe_by_type(ifc, "IfcProduct")
+                if getattr(p, "GlobalId", None) in wanted
+            ]
+            for shape in iter_shapes(
+                ifc, products, settings, self.num_threads, self.log, f"takt: {ifc_path.name}"
+            ):
                 gid = getattr(shape, "guid", None)
                 if gid in wanted and gid not in aabbs:
                     verts = shape.geometry.verts
@@ -1260,8 +1256,6 @@ class Ingester(_Base):
                         mat = shape.transformation.matrix
                         m = list(getattr(mat, "data", mat))
                         aabbs[gid] = _world_aabb(verts, m)
-                if not it.next():
-                    break
         missing = [gid for gid in sorted(wanted) if gid not in aabbs]
         if missing:
             self.log.info(

@@ -54,6 +54,7 @@ import ifcopenshell.geom
 
 from ingest_scripts import Ingester as _Base, Relationship, safe_by_type
 from ingest_scripts import _mep_ports, _space_index
+from ingest_scripts._chunked_geometry import iter_shapes
 from ingest_scripts._space_index import (
     STATUS_INSIDE,
     RoomIndex,
@@ -949,32 +950,24 @@ class Ingester(_Base):
 
     def _iter_geometry(self, ifc, settings, path: Path) -> Iterable[Tuple[str, Any, Any, Any, List[float]]]:
         """Stream (gid, entity, verts, faces, matrix). Nothing is retained between items."""
-        by_gid = {
-            e.GlobalId: e
+        products = [
+            e
             for e in safe_by_type(ifc, self.element_query)
             if getattr(e, "GlobalId", None) and e.is_a() not in SKIP_CLASSES
-        }
-        if not by_gid:
-            return
-        try:
-            iterator = ifcopenshell.geom.iterator(settings, ifc, self.num_threads)
-            if not iterator.initialize():
-                return
-        except Exception:
-            self.log.warning("space_interactions: geometry iterator unavailable for %s", path.name, exc_info=True)
-            return
-        while True:
-            shape = iterator.get()
+        ]
+        by_gid = {e.GlobalId: e for e in products}
+        for shape in iter_shapes(
+            ifc, products, settings, self.num_threads, self.log, f"space_interactions: {path.name}"
+        ):
             gid = getattr(shape, "guid", None)
             entity = by_gid.get(gid)
-            if entity is not None:
-                geometry = shape.geometry
-                verts = geometry.verts
-                if verts:
-                    matrix = shape.transformation.matrix
-                    yield gid, entity, verts, geometry.faces, list(getattr(matrix, "data", matrix))
-            if not iterator.next():
-                break
+            if entity is None:
+                continue
+            geometry = shape.geometry
+            verts = geometry.verts
+            if verts:
+                matrix = shape.transformation.matrix
+                yield gid, entity, verts, geometry.faces, list(getattr(matrix, "data", matrix))
 
 
 # --- small helpers -------------------------------------------------------------------
