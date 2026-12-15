@@ -427,7 +427,8 @@ services:
       resources:
         limits:
           cpus: '1.0'
-          memory: '4G'
+          # 4G OOM-killed the Nobel P1-500 rvt-ifc diff (2x626 MB IFC) on 2026-12-14.
+          memory: '10G'
 
   ifc2json-worker:
     logging: *default-logging
@@ -628,7 +629,8 @@ services:
           # 24-core host; 2.0 left the roomstamp geometry pass CPU-starved (see
           # IFCTOPOLOGY_ITERATOR_THREADS above).
           cpus: '${TOPOLOGICPY_CPUS:-8.0}'
-          memory: 6G
+          # 6G OOM-killed the graph jobs for the 563 MB Nobel M1 rvt-ifc IFC on 2026-12-14.
+          memory: '12G'
 
 # No cross-stack networks. CDE's object store is reached via the host gateway +
 # published port (see topologicpy-worker CDE_S3_ENDPOINT_URL), so this stack does
