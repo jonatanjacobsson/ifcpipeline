@@ -36,11 +36,26 @@ def _release_native_memory() -> None:
         pass
 
 
+def _shapes_one_by_one(products: List[Any], settings: Any, log: Any, label: str) -> Iterator[Any]:
+    failed = 0
+    for product in products:
+        try:
+            shape = ifcopenshell.geom.create_shape(settings, product)
+        except Exception:
+            failed += 1
+            continue
+        yield shape
+        del shape
+    if failed:
+        log.warning("%s: no geometry for %d of %d products", label, failed, len(products))
+
+
 def iter_shapes(ifc: Any, products: Iterable[Any], settings: Any, num_threads: int, log: Any, label: str) -> Iterator[Any]:
     """Yield the triangulated shape of every product that has one.
 
     Consumers must not keep a yielded shape past the next iteration. A chunk whose iterator
-    cannot start is logged and skipped; the remaining chunks still run.
+    cannot start is redone one product at a time, so only products that fail by themselves
+    are left out, as the iterator would do.
     """
     # Products without a representation never yield a shape; they would only pad the chunks.
     todo: List[Any] = [p for p in products if getattr(p, "Representation", None) is not None]
@@ -54,10 +69,11 @@ def iter_shapes(ifc: Any, products: Iterable[Any], settings: Any, num_threads: i
             ready = iterator.initialize()
         except Exception:
             log.warning(
-                "%s: geometry iterator unavailable for products %d-%d of %d",
+                "%s: geometry iterator unavailable for products %d-%d of %d, taking them one by one",
                 label, start, start + len(chunk), len(todo), exc_info=True,
             )
             ready = False
+            yield from _shapes_one_by_one(chunk, settings, log, label)
         while ready:
             shape = iterator.get()
             yield shape

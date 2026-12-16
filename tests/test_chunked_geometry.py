@@ -43,7 +43,13 @@ def runs(monkeypatch):
             self.todo.pop(0)
             return bool(self.todo)
 
+    def create_shape(settings, product):
+        if not product.body:
+            raise RuntimeError("no body")
+        return product.n
+
     monkeypatch.setattr(cg.ifcopenshell.geom, "iterator", FakeIterator)
+    monkeypatch.setattr(cg.ifcopenshell.geom, "create_shape", create_shape)
     return seen
 
 
@@ -63,11 +69,12 @@ def test_a_chunk_without_bodies_does_not_end_the_model(monkeypatch, runs):
     assert _run(_products(6, bodiless={2, 3})) == [0, 1, 4, 5]
 
 
-def test_a_chunk_that_cannot_start_is_logged_and_the_rest_still_runs(monkeypatch, runs, caplog):
+def test_a_chunk_that_cannot_start_is_redone_one_by_one(monkeypatch, runs, caplog):
     monkeypatch.setenv("IFCTOPOLOGY_ITERATOR_CHUNK", "2")
     with caplog.at_level(logging.WARNING):
-        assert _run(_products(6), ifc="raise") == [0, 1, 4, 5]
+        assert _run(_products(6, bodiless={3}), ifc="raise") == [0, 1, 2, 4, 5]
     assert "products 2-4 of 6" in caplog.text
+    assert "no geometry for 1 of 2 products" in caplog.text
 
 
 def test_products_without_representation_are_left_out(runs):

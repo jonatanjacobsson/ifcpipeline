@@ -32,6 +32,7 @@ import ifcopenshell
 import ifcopenshell.geom
 
 from ingest_scripts import Ingester as _Base, Relationship, safe_by_type
+from ingest_scripts._chunked_geometry import iter_shapes
 
 # --- class taxonomy ---------------------------------------------------------
 BUILDING_HOSTS = {
@@ -220,21 +221,13 @@ class Ingester(_Base):
         """AABBs via the multi-threaded geometry iterator — initializes the kernel once and
         streams (vs per-element ``create_shape``, which re-inits per call; ~10–20× faster)."""
         skip = {"IfcOpeningElement", "IfcOpeningStandardCase"}
-        by_gid = {
-            e.GlobalId: e.is_a()
-            for e in safe_by_type(ifc, "IfcProduct")
+        products = [
+            e for e in safe_by_type(ifc, "IfcProduct")
             if getattr(e, "GlobalId", None) and e.is_a() not in skip
-        }
+        ]
+        by_gid = {e.GlobalId: e.is_a() for e in products}
         out: List[Dict[str, Any]] = []
-        try:
-            it = ifcopenshell.geom.iterator(settings, ifc, self.num_threads)
-            if not it.initialize():
-                return out
-        except Exception:
-            self.log.warning("federated_rel: geometry iterator unavailable", exc_info=True)
-            return out
-        while True:
-            shape = it.get()
+        for shape in iter_shapes(ifc, products, settings, self.num_threads, self.log, "federated_rel"):
             gid = getattr(shape, "guid", None)
             cls = by_gid.get(gid)
             if cls:
@@ -245,8 +238,6 @@ class Ingester(_Base):
                     a = _world_aabb(verts, m)
                     out.append({"gid": gid, "ifc_class": cls, "discipline": discipline(cls),
                                 "aabb": a, "centroid": ((a[0]+a[3])/2, (a[1]+a[4])/2, (a[2]+a[5])/2)})
-            if not it.next():
-                break
         return out
 
     def extract(self) -> None:
