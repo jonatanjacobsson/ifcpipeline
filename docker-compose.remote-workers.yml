@@ -169,6 +169,7 @@ services:
     environment:
       <<: *remote-worker-env
       IFCTOPOLOGY_ITERATOR_THREADS: ${IFCTOPOLOGY_ITERATOR_THREADS:-4}
+      IFCTOPOLOGY_ITERATOR_CHUNK: ${IFCTOPOLOGY_ITERATOR_CHUNK:-1000}
       IFCTOPOLOGY_CELL_MODE: ${IFCTOPOLOGY_CELL_MODE:-prism}
       IFCTOPOLOGY_DISTANCE_MODE: ${IFCTOPOLOGY_DISTANCE_MODE:-bbox}
       IFCTOPOLOGY_MAX_PROXIMATE_SPACES: ${IFCTOPOLOGY_MAX_PROXIMATE_SPACES:-32}
@@ -185,7 +186,7 @@ services:
       CDE_S3_SECRET_KEY: ${CDE_S3_SECRET_KEY:-}
       CDE_S3_REGION: ${CDE_S3_REGION:-us-east-1}
     command: >
-      rq worker --worker-class rq.worker.SimpleWorker topologicpy-worker
+      rq worker --worker-class graph_worker.GraphWorker topologicpy-worker
       --url ${REDIS_URL} --path /app --logging_level INFO
     deploy:
       replicas: ${TOPOLOGICPY_REMOTE_REPLICAS:-1}

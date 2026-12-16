@@ -560,11 +560,12 @@ services:
     # job, and the native topologic/OCCT geometry stack is not fork-safe here:
     # the forked child intermittently corrupts memory (segfault, or Python type
     # confusion like "'SpaceCandidate' object is not iterable"). The identical
-    # job runs cleanly in-process, so SimpleWorker (no fork) is the fix.
+    # job runs cleanly in-process, so SimpleWorker (no fork) is the fix;
+    # GraphWorker is one that also fails jobs a killed predecessor left behind.
     # This worker shares ifcpipeline's redis/postgres; the ``redis`` and ``postgres``
     # service aliases resolve correctly on this stack's network, but we keep the
     # explicit container names below for clarity and parity with remote workers.
-    command: ["rq", "worker", "--worker-class", "rq.worker.SimpleWorker", "topologicpy-worker", "--url", "redis://ifcpipeline-redis-1:6379/0", "--path", "/app"]
+    command: ["rq", "worker", "--worker-class", "graph_worker.GraphWorker", "topologicpy-worker", "--url", "redis://ifcpipeline-redis-1:6379/0", "--path", "/app"]
     user: "1000:1000"
     volumes:
       - ./shared/uploads:/uploads
