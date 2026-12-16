@@ -3252,6 +3252,27 @@ def _spawn_isolation_enabled() -> bool:
     )
 
 
+# The child is stopped when the container has less than this left (bytes).
+_CHILD_MEMORY_RESERVE = 512 * 1024 * 1024
+
+
+def _container_memory_low() -> bool:
+    """Whether anonymous memory is within the reserve of the cgroup limit.
+
+    Parent and child share one cgroup: past its limit the kernel can kill the RQ parent
+    too, and the job is stranded. (An RLIMIT on the child is no substitute: geometry jobs
+    map over 1 GiB more than they use, so it fails jobs that fit.)
+    """
+    try:
+        with open("/sys/fs/cgroup/memory.max") as f:
+            limit = int(f.read())  # "max" (no limit) raises ValueError
+        with open("/sys/fs/cgroup/memory.stat") as f:
+            anon = next(int(line.split()[1]) for line in f if line.startswith("anon "))
+    except (OSError, ValueError, StopIteration):
+        return False
+    return anon > limit - _CHILD_MEMORY_RESERVE
+
+
 def _isolated_job_worker(result_queue, payload: dict) -> None:
     """Top-level entry for the spawn child. Runs the requested core function and
     returns its result (or a formatted error) over the queue. Kept recipe-
@@ -3262,6 +3283,12 @@ def _isolated_job_worker(result_queue, payload: dict) -> None:
     wlog = _logging.getLogger("topologicpy.isolated")
 
     global _ISOLATED_JOB_ID, _ISOLATED_REDIS_URL
+    try:
+        # Should memory run out between two checks of the parent, the kernel takes this process first.
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("1000")
+    except OSError:
+        pass
     try:
         _ISOLATED_JOB_ID = payload.get("job_id")
         _ISOLATED_REDIS_URL = payload.get("redis_url")
@@ -3413,9 +3440,13 @@ def _run_in_spawn_isolation(func_name: str, job_data: dict) -> dict:
     payload_out: Optional[Tuple[str, Any]] = None
     while True:
         try:
-            payload_out = q.get(timeout=1.0)
+            payload_out = q.get(timeout=0.25)
             break
         except Empty:
+            if proc.is_alive() and _container_memory_low():
+                logger.error("topologicpy %s: container is almost out of memory, stopping the job", func_name)
+                proc.kill()
+                proc.join()
             if not proc.is_alive():
                 try:
                     payload_out = q.get_nowait()

@@ -31,6 +31,7 @@ RUN python /app/kernel_smoke.py
 
 COPY topologicpy-worker/space_cache.py /app/
 COPY topologicpy-worker/tasks.py /app/
+COPY topologicpy-worker/graph_worker.py /app/
 COPY topologicpy-worker/ingest_scripts /app/ingest_scripts
 COPY ifcpatch-worker/custom_recipes/RemoveElements.py /app/custom_recipes/RemoveElements.py
 
@@ -42,5 +43,5 @@ USER worker
 
 ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
-# SimpleWorker: topologic/OCCT is not fork-safe under the default RQ work-horse.
-CMD ["sh", "-c", "rq worker --worker-class rq.worker.SimpleWorker topologicpy-worker --url \"${REDIS_URL:-redis://redis:6379/0}\" --path /app"]
+# GraphWorker is a SimpleWorker: topologic/OCCT is not fork-safe under the default RQ work-horse.
+CMD ["sh", "-c", "rq worker --worker-class graph_worker.GraphWorker topologicpy-worker --url \"${REDIS_URL:-redis://redis:6379/0}\" --path /app"]
