@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 import time
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, FrozenSet, List
 
 import ifcopenshell
 import ifcopenshell.geom
@@ -22,6 +23,23 @@ try:
     HAS_TOPOLOGICPY = True
 except ImportError:
     HAS_TOPOLOGICPY = False
+
+_SPATIAL_BASES = ("IfcSpatialStructureElement", "IfcSpatialElement")
+
+
+@lru_cache(maxsize=1)
+def _room_content_classes() -> FrozenSet[str]:
+    """IFC classes that can sit in a room: products that are not spatial themselves.
+
+    The graph links a room to whatever shares an IfcRel* with it, which includes
+    its storey, its zones, its type and its property sets. None of those are in it.
+    """
+    names = set()
+    for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+        for entity in ifcopenshell.schema_by_name(schema).entities():
+            if entity._is("IfcProduct") and not any(entity._is(b) for b in _SPATIAL_BASES):
+                names.add(entity.name())
+    return frozenset(names)
 
 
 class Ingester(_Base):
@@ -69,7 +87,7 @@ class Ingester(_Base):
 
         t0 = time.time()
         matched = 0
-        unmatched = 0
+        skipped = 0
 
         for ifc_path in self.ifc_files:
             self.log.info("spatial: processing %s with TopologicPy", ifc_path.name)
@@ -91,16 +109,20 @@ class Ingester(_Base):
                     if not s_id or not e_id:
                         continue
 
-                    is_spatial_edge = (
-                        ("IfcSpace" in s_class and "IfcSpace" not in e_class) or
-                        ("IfcSpace" in e_class and "IfcSpace" not in s_class)
-                    )
+                    # Exact class: a substring test also takes IfcSpaceHeater for a room.
+                    s_room, e_room = s_class == "IfcSpace", e_class == "IfcSpace"
 
-                    if is_spatial_edge:
-                        if "IfcSpace" in s_class:
-                            space_id, elem_id = s_id, e_id
+                    if s_room != e_room:
+                        if s_room:
+                            space_id, elem_id, elem_class = s_id, e_id, e_class
                         else:
-                            space_id, elem_id = e_id, s_id
+                            space_id, elem_id, elem_class = e_id, s_id, s_class
+
+                        # Dropped, not flipped: ExtractSpaces already writes the storey
+                        # (contained_in_storey) and the zone (in_zone) of each room.
+                        if elem_class not in _room_content_classes():
+                            skipped += 1
+                            continue
 
                         self._relationships.append(Relationship(
                             subject_global_id=elem_id,
@@ -130,6 +152,7 @@ class Ingester(_Base):
         elapsed = time.time() - t0
         self._summary = {
             "matched_containment": matched,
+            "skipped_not_room_content": skipped,
             "method": "topologicpy_graph",
             "elapsed_seconds": round(elapsed, 2),
         }
