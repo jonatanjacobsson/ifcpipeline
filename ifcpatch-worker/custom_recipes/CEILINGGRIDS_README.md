@@ -145,6 +145,19 @@ shows from below. T-runners are placed to match: flange underside at
 -profile_thickness, bearing face on the FootPrint plane. Use `interior_z_offset` to
 raise or lower the runners from there without touching the perimeter.
 
+**Sloped ceilings**: Revit writes a sloped ceiling's FootPrint in 3D, on its
+underside (on Forsmark's `A-40-V-201-00-00`, UT13 Idrottshall at 27°, the runners go
+from z=6260 down to 0 in the covering's frame). Up to v0.3 each line kept its start
+height but ran level - direction and length were taken in plan - so the grid stuck
+out of the slope. Now each line follows its 3D course, and both profiles are turned
+so "up" is the normal of the FootPrint's best-fit plane: the T-runner's flange lies in
+the sloped underside, the angle's leg runs up the slope, with the same
+-profile_thickness offsets as on a level ceiling. The mid-span (T-junction) test
+compares heights at the meeting point, not at the other line's start, so cross tees
+meeting a runner part-way down the slope are T-runners, not angles (on UT13: 538 T /
+63 angles, was 142 / 459). A FootPrint tilted less than 0.1° counts as level and is
+built exactly as before; no extra geometry pass is needed.
+
 **On `require_interior`**: a suspended ceiling exports a FootPrint with runner lines
 inside its boundary; a fixed plasterboard ceiling exports only the boundary. Without
 this filter every plasterboard ceiling gets ringed with an angle profile it does not
@@ -177,11 +190,11 @@ output = execute({
     "arguments": []
 })
 
-# Beams-only output file (blank query = every covering)
+# Beams-only output file, every covering
 output = execute({
     "input": "input.ifc",
     "recipe": "CeilingGridsGlobal",
-    "arguments": ["", "true"]
+    "arguments": ["IfcCovering", "true"]
 })
 
 # Suspended ceilings only - the usual production call
@@ -195,9 +208,17 @@ output = execute({
 output = execute({
     "input": "input.ifc",
     "recipe": "CeilingGridsGlobal",
-    "arguments": ["", "true", "50.0", "25.0", "6.0", "5.0", "", "false"]
+    "arguments": ["IfcCovering", "true", "50.0", "25.0", "6.0", "5.0", "extracted_beams.ifc", "false"]
 })
 ```
+
+**From n8n, never leave an argument blank.** The IfcPatch node drops empty values
+before it sends the request, so every later argument shifts one slot left: `["", "true"]`
+arrives as `["true"]`, and `"true"` is then parsed as the selector (lark
+`UnexpectedEOF ... Expected one of: DOT`). Pass `IfcCovering` for "every covering", and a
+real path for `output_path` (its default is `extracted_beams.ifc`) whenever you also set `require_interior` or
+`interior_z_offset`. Workflows written before `query` became `args[0]` sent `["true"]`
+for a beams-only file; that call is now `["IfcCovering", "true"]`.
 
 ### Output Options
 1. **Standard Output**: Original IFC file with beams in global coordinates
