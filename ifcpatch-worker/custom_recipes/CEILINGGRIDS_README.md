@@ -145,6 +145,19 @@ shows from below. T-runners are placed to match: flange underside at
 -profile_thickness, bearing face on the FootPrint plane. Use `interior_z_offset` to
 raise or lower the runners from there without touching the perimeter.
 
+**Sloped ceilings**: Revit writes a sloped ceiling's FootPrint in 3D, on its
+underside (on Forsmark's `A-40-V-201-00-00`, UT13 Idrottshall at 27°, the runners go
+from z=6260 down to 0 in the covering's frame). Up to v0.3 each line kept its start
+height but ran level - direction and length were taken in plan - so the grid stuck
+out of the slope. Now each line follows its 3D course, and both profiles are turned
+so "up" is the normal of the FootPrint's best-fit plane: the T-runner's flange lies in
+the sloped underside, the angle's leg runs up the slope, with the same
+-profile_thickness offsets as on a level ceiling. The mid-span (T-junction) test
+compares heights at the meeting point, not at the other line's start, so cross tees
+meeting a runner part-way down the slope are T-runners, not angles (on UT13: 538 T /
+63 angles, was 142 / 459). A FootPrint tilted less than 0.1° counts as level and is
+built exactly as before; no extra geometry pass is needed.
+
 **On `require_interior`**: a suspended ceiling exports a FootPrint with runner lines
 inside its boundary; a fixed plasterboard ceiling exports only the boundary. Without
 this filter every plasterboard ceiling gets ringed with an angle profile it does not

@@ -20,7 +20,7 @@ Recipe Name: CeilingGridsGlobal
 Description: Generate ceiling grid beams with global/absolute coordinate placement
 Author: Jonatan Jacobsson
 Date: 2025-01-01
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import logging
@@ -90,6 +90,11 @@ class Patcher:
             (default: 0.0). At 0.0 the runner flange is flush with the
             perimeter angle's leg, so both carry the ceiling at one level.
     
+    Sloped ceilings: Revit writes the FootPrint in 3D on the underside. Each
+    line follows its 3D course, and the profiles are turned to the normal of
+    the FootPrint's plane, so they stand square to the slope. Level ceilings
+    are built exactly as before.
+    
     Example:
         # Use default dimensions, no extraction
         patcher = Patcher(ifc_file, logger)
@@ -138,6 +143,7 @@ class Patcher:
         self.stats = {
             "covering_elements": 0,
             "skipped_no_interior": 0,
+            "sloped_coverings": 0,
             "total_segments": 0,
             "perimeter_beams": 0,
             "interior_beams": 0,
@@ -158,6 +164,7 @@ class Patcher:
         self._perimeter_offset_pt = None
         self._interior_offset_pt = None
         self._perimeter_offset_cache = {}
+        self._interior_offset_cache = {}
         
         self.logger.info(
             f"CeilingGridsGlobal: h={self.profile_height} w={self.profile_width} "
@@ -371,6 +378,7 @@ class Patcher:
         # leg lands at -profile_thickness below the footprint plane, its top face
         # flush with it, so the ceiling bears on the leg and the underside shows.
         self._perimeter_offset_cache = {}
+        self._interior_offset_cache = {}
         self._perimeter_offset_pt = f.createIfcCartesianPoint(
             (self.profile_width / 2, 0.0, self.profile_thickness)
         )
@@ -633,13 +641,15 @@ class Patcher:
                     continue
                 o = all_segments[o_idx]
                 s, e = o['start_point'], o['end_point']
-                if abs(p[2] - s[2]) > tol:
-                    continue
                 dx, dy = e[0] - s[0], e[1] - s[1]
                 len_sq = dx*dx + dy*dy
                 if len_sq <= 0:
                     continue
                 t = ((p[0] - s[0]) * dx + (p[1] - s[1]) * dy) / len_sq
+                # Height at that point of the span, not at its start: on a
+                # sloped ceiling a cross tee meets a runner part-way down it.
+                if abs(p[2] - (s[2] + t * (e[2] - s[2]))) > tol:
+                    continue
                 length = len_sq ** 0.5
                 if t * length <= tol or (1.0 - t) * length <= tol:
                     continue  # at (or beyond) an endpoint, not mid-span
@@ -708,19 +718,86 @@ class Patcher:
         cy = sum(s['midpoint'][1] for s in boundary) / len(boundary)
         return n if (cx - mx) * n[0] + (cy - my) * n[1] >= 0 else (-n[0], -n[1])
 
-    def _perimeter_offset_point(self, normal: Tuple[float, float, float]
+    def _perimeter_offset_point(self, normal: Tuple[float, float, float],
+                                up: Tuple[float, float, float] = (0.0, 0.0, 1.0)
                                 ) -> ifcopenshell.entity_instance:
         """Profile origin that puts the angle's back face on the footprint line."""
         half = self.profile_width / 2
-        pt = (normal[0] * half, normal[1] * half,
-              normal[2] * half + self.profile_thickness)
+        t = self.profile_thickness
+        pt = (normal[0] * half + up[0] * t,
+              normal[1] * half + up[1] * t,
+              normal[2] * half + up[2] * t)
+        return self._cached_point(self._perimeter_offset_cache, pt)
+
+    def _interior_offset_point(self, up: Tuple[float, float, float]
+                               ) -> ifcopenshell.entity_instance:
+        """T-runner profile origin, raised along a sloped ceiling's normal."""
+        rise = self.profile_height / 2 - self.profile_thickness + self.interior_z_offset
+        pt = (up[0] * rise, up[1] * rise, up[2] * rise)
+        return self._cached_point(self._interior_offset_cache, pt)
+
+    def _cached_point(self, cache: Dict[Tuple[float, float, float], Any],
+                      pt: Tuple[float, float, float]) -> ifcopenshell.entity_instance:
         key = (round(pt[0], 4), round(pt[1], 4), round(pt[2], 4))
-        point = self._perimeter_offset_cache.get(key)
+        point = cache.get(key)
         if point is None:
             point = self.target_file.createIfcCartesianPoint(pt)
-            self._perimeter_offset_cache[key] = point
+            cache[key] = point
         return point
 
+    @staticmethod
+    def _orthonormalise(v: Tuple[float, float, float],
+                        *against: Tuple[float, float, float]
+                        ) -> Tuple[float, float, float]:
+        """v with its components along each (unit) vector removed, normalised."""
+        x, y, z = v
+        for a in against:
+            d = x * a[0] + y * a[1] + z * a[2]
+            x, y, z = x - d * a[0], y - d * a[1], z - d * a[2]
+        length = (x * x + y * y + z * z) ** 0.5
+        if length < 1e-9:
+            return v
+        return (x / length, y / length, z / length)
+
+    # ------------------------------------------------------------------ #
+    #  Sloped ceilings                                                   #
+    # ------------------------------------------------------------------ #
+    
+    # Below this tilt a ceiling counts as level and is built exactly as before.
+    _MIN_SLOPE_DEG = 0.1
+    
+    def _footprint_normal(self, segments: List[Dict[str, Any]]
+                          ) -> Optional[Tuple[float, float, float]]:
+        """
+        Upward unit normal of a sloped FootPrint's plane, None if it is level.
+        
+        Revit writes a sloped ceiling's FootPrint in 3D, on its underside, so
+        the slope is a best-fit plane through the line endpoints.
+        """
+        pts = np.array([seg[k] for seg in segments for k in ('start_point', 'end_point')])
+        if np.ptp(pts[:, 2]) <= 1e-9:
+            return None
+        centred = pts - pts.mean(axis=0)
+        _, sv, vt = np.linalg.svd(centred, full_matrices=False)
+        if sv[1] <= 1e-9:
+            return None  # collinear: no plane to read
+        normal = vt[2] if vt[2][2] >= 0 else -vt[2]
+        if normal[2] >= np.cos(np.radians(self._MIN_SLOPE_DEG)):
+            return None
+        return (float(normal[0]), float(normal[1]), float(normal[2]))
+    
+    @staticmethod
+    def _follow_slope(segments: List[Dict[str, Any]],
+                      up: Tuple[float, float, float]) -> None:
+        """Run each line along its true 3D course and stand it on the slope."""
+        for seg in segments:
+            s, e = seg['start_point'], seg['end_point']
+            d = (e[0] - s[0], e[1] - s[1], e[2] - s[2])
+            length = (d[0]**2 + d[1]**2 + d[2]**2) ** 0.5
+            seg['direction'] = (d[0] / length, d[1] / length, d[2] / length)
+            seg['length'] = length
+            seg['up'] = up
+    
     # ------------------------------------------------------------------ #
     #  Beam data extraction (with transform caching)                     #
     # ------------------------------------------------------------------ #
@@ -749,11 +826,20 @@ class Patcher:
             
             perimeter_indices = self._find_closed_loop_segments(all_segments)
             boundary = [all_segments[i] for i in sorted(perimeter_indices)]
-            
+
             for idx, segment in enumerate(all_segments):
                 segment['is_perimeter'] = idx in perimeter_indices
                 if segment['is_perimeter']:
                     segment['interior_normal'] = self._interior_normal(segment, boundary)
+
+            # The plan-based tests above (inside/outside, interior normal) read
+            # direction and length in plan; switch to the 3D course only now.
+            up = self._footprint_normal(all_segments)
+            if up is not None:
+                self._follow_slope(all_segments, up)
+                self.stats["sloped_coverings"] += 1
+
+            for segment in all_segments:
                 beam_data.append({
                     'segment': segment,
                     'segment_id': f"{elem_index}_{segment['polyline_index']}_{segment['segment_index']}",
@@ -850,20 +936,34 @@ class Patcher:
         
         global_start = self._transform_point(start_point, covering_transform)
         global_dir = self._transform_direction(direction, covering_transform)
-        
+
+        # "Up" is the ceiling's normal: world Z for a level ceiling, tilted with
+        # a sloped one so the profiles stand square to its underside.
+        local_up = segment.get("up")
+        up = (0.0, 0.0, 1.0) if local_up is None else \
+            self._transform_direction(local_up, covering_transform)
+
         offset_pt = self._interior_offset_pt
+        if local_up is not None and not is_perimeter:
+            offset_pt = self._interior_offset_point(up)
         if is_perimeter:
             offset_pt = self._perimeter_offset_pt
             normal = segment.get("interior_normal")
             if normal is not None:
                 n = self._transform_direction((normal[0], normal[1], 0.0), covering_transform)
-                # The angle's horizontal leg extends towards (direction x Z), so
-                # reverse the beam when that points out of the ceiling - then the
-                # leg lies inside it and the upstand sits on the boundary line.
-                if global_dir[1] * n[0] - global_dir[0] * n[1] < 0:
+                if local_up is not None:
+                    # The plan normal, laid into the sloped plane square to the line.
+                    n = self._orthonormalise(n, up, global_dir)
+                # The angle's leg extends towards (direction x up), so reverse
+                # the beam when that points out of the ceiling - then the leg
+                # lies inside it and the upstand sits on the boundary line.
+                side = (global_dir[1] * up[2] - global_dir[2] * up[1]) * n[0] \
+                    + (global_dir[2] * up[0] - global_dir[0] * up[2]) * n[1] \
+                    + (global_dir[0] * up[1] - global_dir[1] * up[0]) * n[2]
+                if side < 0:
                     global_start = self._transform_point(segment["end_point"], covering_transform)
                     global_dir = (-global_dir[0], -global_dir[1], -global_dir[2])
-                offset_pt = self._perimeter_offset_point(n)
+                offset_pt = self._perimeter_offset_point(n, up)
         
         # Placement using shared direction entities
         beam.ObjectPlacement = f.createIfcLocalPlacement(
@@ -887,7 +987,6 @@ class Patcher:
         
         # Extrusion coordinate system (direction-dependent, created per beam)
         bd = global_dir
-        up = (0.0, 0.0, 1.0)
         dot = bd[0]*up[0] + bd[1]*up[1] + bd[2]*up[2]
         if abs(dot) > 0.9:
             up = (0.0, 1.0, 0.0)
@@ -954,9 +1053,10 @@ class Patcher:
         skipped = ""
         if s['skipped_no_interior']:
             skipped = f", skipped {s['skipped_no_interior']} coverings with no interior lines"
+        sloped = f", {s['sloped_coverings']} sloped" if s['sloped_coverings'] else ""
         self.logger.info(
             f"CeilingGridsGlobal done in {elapsed:.1f}s: "
-            f"{s['covering_elements']} coverings, "
+            f"{s['covering_elements']} coverings{sloped}, "
             f"{s['total_beams']} beams "
             f"({s['perimeter_beams']} perimeter, {s['interior_beams']} interior)"
             f"{skipped}"
