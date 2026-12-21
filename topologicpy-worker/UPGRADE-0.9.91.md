@@ -18,6 +18,36 @@ Dockerfile pins away. Going past 0.9.91 is a kernel change: a conda-based image,
 `kernel_smoke.py` that accepts PythonOCC, and new baselines for every gate below.
 `tests/test_topologic_guards.py` fails if the pin is raised past 0.9.91.
 
+### PythonOCC spike (2026-12-21)
+
+A throwaway image answered "what would 0.9.97 give us": `mambaorg/micromamba`, conda-forge
+`python=3.12` + `pythonocc-core=8.0.1*`, then pip `topologicpy==0.9.97` and
+`ifcopenshell==0.9.0`, no topologic_core. Compared with 0.9.91 on topologic_core, same
+branch, same files. Nothing was deployed and the differences are **not diagnosed**: which
+kernel is right is unknown.
+
+| Check | topologic_core, 0.9.91 | PythonOCC, 0.9.97 |
+|---|---|---|
+| ingest_bench, 22 cases | baseline | 19 identical (every TGraph, MEP, egress, wall hosting and KG case); the 3 SpaceInteractions cases differ |
+| `rooms_indexed` on A1 0003 | 243 | 238 |
+| SpaceInteractions E1-640 × A1 (gate) | 397 | 367 |
+| SpaceInteractions E1 × A1 | 915 | 780 |
+| SpaceInteractions M1 × A1 | 7,685 | 7,223 |
+| SpaceInteractions A1 arch × A1 | 3,177 (327 s) | 3,116 (169 s) |
+| roomstamp cells on A1 | 237 mesh + 4 hull, `aae5349af340`, 53,316.696 m³ | 239 mesh + 2 hull, `2d4bee6bf109`, 53,309.026 m³ |
+| KG TTL gates | baseline | identical |
+| pytest `tests/` without `test_topologic_guards.py` | 244 passed | 242 passed, 7 skipped |
+
+Packaging: pip ifcopenshell and conda PythonOCC only load in one process with
+`LD_LIBRARY_PATH=/opt/conda/lib`. Without it, whenever ifcopenshell is imported first,
+`import OCC.Core...` fails on `libstdc++.so.6: version CXXABI_1.3.15 not found`, and
+topologicpy reports that as "requires PythonOCC". Image size 1.66 GB against 1.28 GB.
+
+The same spike on cde's federation predicates is in cde#348.
+
+A migration therefore starts with the five rooms that do not index and the two roomstamp
+cells that change kind, not with the Dockerfile.
+
 ## What the worker had to change
 
 `ingest_scripts/EgressCirculation.py` imported the legacy `Graph` inside its
