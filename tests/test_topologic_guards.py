@@ -51,6 +51,44 @@ def test_requirements_pin_topologicpy_and_kernel_exactly():
     )
 
 
+def test_topologicpy_pin_still_ships_the_topologic_core_backend():
+    """0.9.92 removed TopologicCoreBackend; the image has no PythonOCC to fall back on."""
+    req = (_WORKER / "requirements.txt").read_text()
+    pin = re.search(r"^topologicpy==(\d+)\.(\d+)\.(\d+)\s*$", req, re.MULTILINE)
+    assert pin is not None
+    assert tuple(map(int, pin.groups())) <= (0, 9, 91), (
+        "topologicpy 0.9.92+ runs on PythonOCC only. Moving past 0.9.91 means a new "
+        "image (pythonocc-core is conda-only) and new baselines: see UPGRADE-0.9.91.md"
+    )
+
+
+def test_ingest_scripts_do_not_import_the_legacy_graph():
+    """topologicpy.Graph was renamed in 0.9.87 and no longer runs on topologic_core.
+    Imported inside a HAS_TOPOLOGICPY probe, the rename switched topologicpy off for
+    the whole of EgressCirculation without an error."""
+    offenders = []
+    for path in sorted((_WORKER / "ingest_scripts").glob("*.py")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.match(r"^\s*(from topologicpy\.Graph(_deprecated)? import|import topologicpy\.Graph)", line):
+                offenders.append(f"{path.name}:{lineno}: {line.strip()}")
+    assert not offenders, "use TGraph (ingest_scripts/topograph.py):\n" + "\n".join(offenders)
+
+
+@needs_kernel
+def test_egress_navmesh_distance_goes_around_an_obstacle():
+    from shapely.geometry import Polygon
+
+    from ingest_scripts import EgressCirculation
+
+    assert EgressCirculation.HAS_TOPOLOGICPY is True
+    # 10 x 6 room with a 1 x 4 block in the middle; both routes round a corner pair.
+    room = Polygon([(0, 0), (10, 0), (10, 6), (0, 6)], [[(4, 1), (5, 1), (5, 5), (4, 5)]])
+    # below the block's middle: (1,2) -> (4,1) -> (5,1) -> (9,2)
+    assert EgressCirculation._navmesh_astar_length(room, (1, 2), (9, 2)) == pytest.approx(8.285, abs=1e-3)
+    # clear line of sight under the block
+    assert EgressCirculation._navmesh_astar_length(room, (1, 0.5), (9, 0.5)) == pytest.approx(8.0, abs=1e-3)
+
+
 @pytest.mark.parametrize("dockerfile", ["Dockerfile", "tgraph_eval/Dockerfile.eval"])
 def test_dockerfile_pins_backend_before_kernel_smoke(dockerfile):
     text = (_WORKER / dockerfile).read_text()

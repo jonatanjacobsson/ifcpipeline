@@ -20,7 +20,8 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 # silently (the PythonOCC backend gives different cells/containment answers on
 # our data and no-ops RemoveCoplanarFaces, which we reach via
 # Topology.ConvexHull). Set before the smoke check so the build tests the
-# backend the worker will actually run.
+# backend the worker will actually run. topologicpy 0.9.92+ has no topologic_core
+# backend at all, so the pin in requirements.txt stops at 0.9.91.
 ENV TOPOLOGICPY_CORE_BACKEND=topologic_core
 
 # Fail the build if no geometry kernel is usable. Without topologic_core the

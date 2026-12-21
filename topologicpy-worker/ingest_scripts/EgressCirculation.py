@@ -67,11 +67,10 @@ from ingest_scripts import ifc_thin_spaces
 
 try:
     # The IFC topology graph goes through the shared TGraph adapter (topograph).
-    # Legacy `Graph` is kept ONLY for the geometry navmesh below
-    # (NavigationGraph + ShortestPath(useAStar) over a walkable Face) — that has
-    # no TGraph equivalent and is unchanged in 0.9.50.
+    # Nothing here may import the legacy ``topologicpy.Graph``: 0.9.87 renamed the
+    # module, and inside this probe that switched topologicpy off for the whole
+    # script without an error. The navmesh A* below builds its own TGraph.
     from ingest_scripts import topograph
-    from topologicpy.Graph import Graph
     HAS_TOPOLOGICPY = True
 except ImportError:
     HAS_TOPOLOGICPY = False
@@ -3867,23 +3866,28 @@ def _ring_to_wire(coords):
 
 
 def _navmesh_astar_length(walkable_poly, seed_a, seed_b):
-    """A* travel distance through ``walkable_poly`` via TopologicPy NavigationGraph.
+    """A* travel distance through ``walkable_poly`` via ``TGraph.NavigationGraph``.
 
     The walkable region is fed as the navigable face (its exterior is the boundary,
     interior rings are island obstacles such as columns) — partition walls are
     already subtracted, avoiding the boundary-touching-hole pitfall. Returns the
     path length in metres, or ``None`` if TopologicPy is unavailable / no route.
+
+    This used the legacy ``Graph.NavigationGraph`` until topologicpy 0.9.87 broke
+    that class on topologic_core (``Core.Graph`` is gone). The legacy route also
+    reported lengths shorter than the straight line between the seeds; the length
+    here is summed from the coordinates of the route's own vertices.
     """
     if not HAS_TOPOLOGICPY:
         return None
     import contextlib
     import io
+    from math import dist
 
     try:
         from topologicpy.Vertex import Vertex
-        from topologicpy.Wire import Wire
         from topologicpy.Face import Face
-        from topologicpy.Graph import Graph
+        from topologicpy.TGraph import TGraph
 
         # TopologicPy prints warnings/errors straight to stdout; mute them — a failed
         # A* just yields no distance and is not worth flooding the ingest log.
@@ -3897,19 +3901,22 @@ def _navmesh_astar_length(walkable_poly, seed_a, seed_b):
                 if hw is not None:
                     holes.append(hw)
             face = Face.ByWires(outer, holes)
-            va = Vertex.ByCoordinates(seed_a[0], seed_a[1], 0.0)
-            vb = Vertex.ByCoordinates(seed_b[0], seed_b[1], 0.0)
-            graph = Graph.NavigationGraph(
-                face, sources=[va], destinations=[vb], tolerance=0.001
+            ends = [(float(seed_a[0]), float(seed_a[1])), (float(seed_b[0]), float(seed_b[1]))]
+            graph = TGraph.NavigationGraph(
+                face,
+                vertices=[Vertex.ByCoordinates(x, y, 0.0) for x, y in ends],
+                tolerance=0.001,
+                silent=True,
             )
-            gverts = Graph.Vertices(graph)
-            if not gverts:
+            if graph is None:
                 return None
-            na = min(gverts, key=lambda u: Vertex.Distance(u, va))
-            nb = min(gverts, key=lambda u: Vertex.Distance(u, vb))
-            path = Graph.ShortestPath(graph, na, nb, useAStar=True)
-            if path is None:
+            xy = {v["index"]: TGraph.Coordinates(graph, v)[:2] for v in TGraph.Vertices(graph) or []}
+            if not xy:
                 return None
-            return round(Wire.Length(path), 3)
+            na, nb = (min(xy, key=lambda i: dist(xy[i], end)) for end in ends)
+            route = TGraph.ShortestPath(graph, na, nb, edgeKey="length", useAStar=True)
+            if not route:
+                return None
+            return round(sum(dist(xy[i], xy[j]) for i, j in zip(route, route[1:])), 3)
     except Exception:
         return None

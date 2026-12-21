@@ -36,7 +36,14 @@ ifcopenshell==0.9.0
 # gates in UPGRADE-0.9.80.md (17 ingest_bench fingerprints, SpaceInteractions,
 # roomstamp cells, KG TTL). 0.9.70+ needs ingest_scripts/_kg_compat.py for the
 # KnowledgeGraphExport vocabulary and the Vertex.Distance guard in tasks.py.
-topologicpy==0.9.80
+# NOTE (0.9.91, 2026-12-21): the LAST release that can run on topologic_core.
+# 0.9.92 removed TopologicCoreBackend: Core.Backend() then raises "TopologicPy
+# requires PythonOCC (pythonocc-core)", which is conda-only (the PyPI project has
+# no files) and is the backend the Dockerfile pins away. Do not go past 0.9.91
+# without moving the image to PythonOCC and re-baselining every gate; see
+# UPGRADE-0.9.91.md. 0.9.87 also retired the legacy topologicpy.Graph class
+# (renamed, and broken on topologic_core): use TGraph.
+topologicpy==0.9.91
 topologic_core==8.0.4
 # Required by ingest_scripts/topograph.community() -> TGraph.CommunityPartition
 # (algorithm="louvain"), used by ZonePartition. topologicpy does not pull it in.
