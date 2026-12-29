@@ -16,7 +16,7 @@ import secrets
 import pickle
 import zlib
 import glob
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from shared.classes import (
     IfcConvertRequest,
     IfcCsvRequest,
@@ -38,6 +38,8 @@ from shared.classes import (
     IfcPatchListRecipesRequest,
     IfcPatchListRecipesResponse,
     RevitExecuteRequest,
+    RevitCancelRouteRequest,
+    RevitCancelRequest,
     IfcCoordRequest,
     TopologicpyRequest,
     TopologicIngestRequest,
@@ -50,6 +52,7 @@ from shared.docstring_params import parse_docstring_params
 from rq import Queue, Retry
 from rq.job import Job, JobStatus
 from rq.worker import Worker
+from rq.exceptions import NoSuchJobError
 import aiohttp
 from aiohttp import ClientTimeout
 import httpx
@@ -2061,6 +2064,155 @@ async def upload_revit_log(
     except Exception as e:
         logger.error(f"Error uploading Revit log file: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to upload log file: {str(e)}")
+
+
+REVIT_CANCEL_TTL_SECONDS = 7 * 24 * 3600
+REVIT_JOB_ID_PATTERN = r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+REVIT_RUN_ID_PATTERN = r'^[0-9]{1,20}$'
+
+
+def _fetch_revit_job(job_id: str) -> Job:
+    """The RQ job behind a Revit job id. 400 for an id that is not a canonical UUID (checked before Redis
+    is asked anything), 404 for an unknown job, 400 for a job on another queue."""
+    import re as _re
+    if not _re.fullmatch(REVIT_JOB_ID_PATTERN, job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id. Must be a canonical UUID (the RQ job id).")
+    try:
+        job = Job.fetch(job_id, connection=redis_conn)
+    except NoSuchJobError:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+    if job.origin != revit_queue.name:
+        raise HTTPException(status_code=400, detail=f"Job {job_id} is not a Revit job")
+    return job
+
+
+def _revit_first_op(raw: Optional[bytes]) -> Optional[str]:
+    """The op of a cancel decision list's first entry: "commit", "cancel" (any other entry), or None if empty."""
+    if raw is None:
+        return None
+    try:
+        return "commit" if json.loads(raw).get("op") == "commit" else "cancel"
+    except Exception:
+        return "cancel"
+
+
+def _revit_record(key: str) -> Optional[Dict[str, Any]]:
+    """A record the job's script wrote (a JSON object), or None when it is missing or not a JSON object."""
+    raw = redis_conn.get(key)
+    try:
+        value = json.loads(raw)
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+@app.post("/revit/cancel-route", tags=["Revit"])
+async def mark_revit_cancel_route(request: RevitCancelRouteRequest, _: str = Depends(verify_access)):
+    """
+    Mark an n8n run as cancellable. Call it before the run queues its Revit job with /revit/execute.
+
+    Sets ``revit:lc:route:<run_id>`` to ``redis`` for 7 days. The job's script reads it once at its start;
+    only when it is set does it watch the job's cancel decision list (see POST /revit/cancel). Idempotent.
+
+    Args:
+        request (RevitCancelRouteRequest): The n8n execution id of the run.
+
+    Returns:
+        dict: The run id.
+    """
+    import re as _re
+    if not _re.fullmatch(REVIT_RUN_ID_PATTERN, request.run_id):
+        raise HTTPException(status_code=400, detail="Invalid run_id. Must be the n8n execution id (1-20 digits).")
+    try:
+        redis_conn.set(f"revit:lc:route:{request.run_id}", "redis", ex=REVIT_CANCEL_TTL_SECONDS)
+        logger.info(f"Marked n8n run {request.run_id} as cancellable")
+        return {"run_id": request.run_id}
+    except Exception as e:
+        logger.error(f"Error marking n8n run {request.run_id} as cancellable: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/revit/cancel", tags=["Revit"])
+async def cancel_revit_job(request: RevitCancelRequest, _: str = Depends(verify_access)):
+    """
+    Ask a queued or running Revit job to cancel itself.
+
+    The gateway stops nothing and leaves RQ alone: it appends ``{"op": "cancel", "by", "reason", "at"}`` to
+    ``revit:lc:decision:<job_id>`` (RPUSH, EXPIRE 7 days and LINDEX 0 in one MULTI). The job's script watches
+    that list and ends its own work. Just before it publishes its result, the script appends
+    ``{"op": "commit"}`` the same way, and whichever entry is first decides, so a job is never both cancelled
+    and published. Only a job whose n8n run (``meta.n8n_execution``) was marked with POST /revit/cancel-route
+    is accepted; without a script that watches the list, a cancel changes nothing.
+
+    Args:
+        request (RevitCancelRequest): The job id, and who asks and why.
+
+    Returns:
+        dict: ``outcome`` is ``cancel_requested``, ``already_requested`` (a cancel is first), ``too_late``
+        (the commit is first) or ``already_ended`` (RQ says the job ended, or the script's state record says
+        ``done``); ``first`` is the op of the list's first entry.
+    """
+    job_id = request.job_id
+    key = f"revit:lc:decision:{job_id}"
+    try:
+        job = _fetch_revit_job(job_id)
+        run_id = job.meta.get("n8n_execution")
+        if redis_conn.get(f"revit:lc:route:{run_id}") != b"redis":
+            raise HTTPException(status_code=400, detail=f"Job {job_id} has no cancel route")
+        state = _revit_record(f"revit:lc:state:{job_id}") or {}
+        first = _revit_first_op(redis_conn.lindex(key, 0))
+        if job.get_status() in (JobStatus.FINISHED, JobStatus.FAILED, JobStatus.CANCELED, JobStatus.STOPPED) \
+                or state.get("state") == "done":
+            return {"job_id": job_id, "outcome": "already_ended", "first": first}
+        pushed = False
+        if first is None:
+            at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            entry = json.dumps({"op": "cancel", "by": request.by, "reason": request.reason, "at": at})
+            pipe = redis_conn.pipeline()
+            pipe.rpush(key, entry)
+            pipe.expire(key, REVIT_CANCEL_TTL_SECONDS)
+            pipe.lindex(key, 0)
+            length, _, first_raw = pipe.execute()
+            pushed = length == 1
+            first = _revit_first_op(first_raw)
+        outcome = "cancel_requested" if pushed else "too_late" if first == "commit" else "already_requested"
+        logger.info(f"Cancel of Revit job {job_id} (n8n run {run_id}): {outcome}")
+        return {"job_id": job_id, "outcome": outcome, "first": first}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error cancelling Revit job {job_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/revit/jobs/{job_id}/launcher", tags=["Revit"])
+async def get_revit_launcher_state(job_id: str, _: str = Depends(verify_access)):
+    """
+    Read what a Revit job's script reports about itself. Writes nothing.
+
+    ``GET /revit/jobs/0/launcher`` answers 400 without asking Redis, so a client can tell a gateway with
+    these calls (400) from one without them (404).
+
+    Args:
+        job_id (str): The RQ job id.
+
+    Returns:
+        dict: ``state`` and ``beat``, the script's ``revit:lc:state:<job_id>`` and ``revit:lc:beat:<job_id>``
+        records as it wrote them (JSON objects, or null), and ``first`` as for POST /revit/cancel.
+    """
+    try:
+        _fetch_revit_job(job_id)
+        return {
+            "job_id": job_id,
+            "state": _revit_record(f"revit:lc:state:{job_id}"),
+            "beat": _revit_record(f"revit:lc:beat:{job_id}"),
+            "first": _revit_first_op(redis_conn.lindex(f"revit:lc:decision:{job_id}", 0)),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error reading the state of Revit job {job_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/jobs/{job_id}/logs", tags=["Jobs"])
 async def list_job_logs(job_id: str, _: str = Depends(verify_access)):

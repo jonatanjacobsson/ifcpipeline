@@ -593,6 +593,16 @@ class RevitExecuteRequest(BaseModel):
             ]
         }
 
+class RevitCancelRouteRequest(BaseModel):
+    """Mark an n8n run as cancellable (POST /revit/cancel-route)."""
+    run_id: str = Field(..., description="The n8n execution id of the run (1-20 digits)")
+
+class RevitCancelRequest(BaseModel):
+    """Ask a Revit job to cancel itself (POST /revit/cancel)."""
+    job_id: str = Field(..., description="The RQ job id returned by /revit/execute")
+    by: Optional[str] = Field(default=None, max_length=200, description="Who asks for the cancel")
+    reason: Optional[str] = Field(default=None, max_length=200, description="Why the job is cancelled")
+
 # IfcCoord Worker Classes
 class IfcCoordModel(BaseModel):
     """An extra model in an IfcCoord federation run."""
