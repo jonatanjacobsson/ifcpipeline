@@ -228,6 +228,38 @@ POST /revit/logs
 
 Multipart form with `job_id`, `log_type`, and the log file (`.log` or `.txt`).
 
+### Cancel a running job
+
+A PowerShell job can be made cancellable through the gateway. The gateway itself stops nothing: it
+writes a few keys under `revit:lc:` (all with a 7-day expiry, never an `rq:*` key) that the job's
+script must watch. Without such a script a cancel changes nothing.
+
+```
+POST /revit/cancel-route   {"run_id": "<n8n execution id>"}         before /revit/execute
+POST /revit/cancel         {"job_id": "<uuid>", "by"?: "", "reason"?: ""}
+GET  /revit/jobs/{job_id}/launcher                                   read-only
+```
+
+1. `cancel-route` sets `revit:lc:route:<run_id>` = `redis`, the only value defined for the mark. Queue
+   the job with that id as `meta.n8n_execution`, and pass it to the script too (in `arguments`).
+2. `cancel` accepts only a job on the `revit` queue whose run is marked (else 400; unknown job 404). It
+   appends `{"op":"cancel","by","reason","at"}` to the list `revit:lc:decision:<job_id>` and answers
+   `outcome`: `cancel_requested`, `already_requested`, `too_late` (the script's commit is first) or
+   `already_ended` (RQ says ended, or the script's state record says `"state": "done"`).
+3. `launcher` returns `state` and `beat`, the JSON objects the script keeps in `revit:lc:state:<job_id>`
+   and `revit:lc:beat:<job_id>`, and `first`, the op of the decision list's first entry.
+
+The script gets the RQ job id as `-JobId` and needs a Redis connection of its own. It reads the
+route mark once at its start and, only if it is `redis`, checks entry 0 of the decision list every few
+seconds. A cancel there (or an entry that is not JSON) means: end its own process tree and publish
+nothing. Just before it publishes, it appends `{"op":"commit"}` with RPUSH, EXPIRE and LINDEX 0 in one
+atomic step, and publishes only if entry 0 is its commit. The first entry wins, so a job is never both
+cancelled and published.
+
+To run a cancelled job again, queue a new one: a requeue keeps the old decision.
+`GET /revit/jobs/0/launcher` answers 400 without asking Redis, so a client can tell a gateway with these
+calls (400) from one without them (404).
+
 ## n8n Example Workflows
 
 The `example n8n workflows/` folder in the repo root contains ready-to-import workflows. All three Revit job runners follow the same pattern: **Config → Submit → Poll → Succeed/Fail**.
